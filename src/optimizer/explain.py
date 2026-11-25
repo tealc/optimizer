@@ -230,6 +230,10 @@ def battery_line(bat, detail, i, labels, capacity, charged=0):
               f'until {labels[t + 1]}, the rest charges after'
               for t, cap in enumerate(caps) if cap > 0 and at(caps, t + 1) != cap]
     facts += [f'must charge {run}' for run in ranges(bat.get('p_demand'), labels)]
+    if bat.get('c_avail') is not None:
+        facts += [f'away {run}' for run in ranges([1 - a for a in bat['c_avail']], labels)]
+    if sum(bat.get('e_away') or []) > 0:
+        facts.append(f"uses {kwh(sum(bat['e_away']))} kWh while away")
     return title, f'{kind} "{title}": ' + ', '.join(facts)
 
 
