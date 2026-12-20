@@ -245,8 +245,13 @@ class BatteryConfig:
     s_cap: Optional[List[float]] = None  # State of charge held below s_max at a step (Wh), 0 for none
     c_priority: int = 0
     c_active: bool = False  # Whether the device is charging at the start of the horizon
+    c_max_imp: Optional[float] = None  # Maximum charge power taken from the grid (W)
     c_avail: Optional[List[float]] = None  # 1 if the device is available in a step, 0 if not (missing: always)
     e_away: Optional[List[float]] = None  # Energy the device uses away from the charger per step (Wh)
+
+    @property
+    def c_max_grid(self) -> float:
+        return self.c_max if self.c_max_imp is None else min(self.c_max, self.c_max_imp)
 
     def available(self, t: int) -> bool:
         return self.c_avail is None or self.c_avail[t] > 0
@@ -532,13 +537,17 @@ class Optimizer:
         for side in self.peak_sides:
             self.variables[f'p_{side}_peak'] = self.problem.add_variable(f"p_{side}_peak", lowBound=0)
 
-        # Binary variable: power flow direction to / from grid variables
-        # these variables
-        # 1. avoid direct export from import if export remuneration is greater than import cost
-        # 2. control grid charging to batteries and grid export from batteries acc. to configuration
-        self.variables['y'] = []
-        for t in self.time_steps:
-            self.variables['y'].append(self.problem.add_variable(f"y_{t}", cat='Binary'))
+        self._setup_grid_direction()
+
+        # Charge energy above c_max_imp that a grid charging battery takes from surplus [Wh]
+        self.variables['c_sur'] = {}
+        for i, bat in enumerate(self.batteries):
+            if bat.charge_from_grid and bat.c_max_grid < bat.c_max:
+                self.variables['c_sur'][i] = [
+                    self.problem.add_variable(f"c_sur_{i}_{t}", lowBound=0,
+                                              upBound=(bat.c_max - bat.c_max_grid) * self.time_series.dt[t] / 3600.)
+                    for t in self.time_steps
+                ]
 
         # Binary variable for charging activation
         self.variables['z_c'] = {}
@@ -566,6 +575,33 @@ class Optimizer:
             self.variables['u_imp_sum'] = [self.problem.add_variable(f"u_imp_sum_{t}", lowBound=0) for t in self.time_steps]
             self.variables['u_chg'] = [self.problem.add_variable(f"u_chg_{t}", lowBound=0) for t in self.time_steps]
             self.variables['u_res'] = [self.problem.add_variable(f"u_res_{t}", lowBound=0) for t in self.time_steps]
+
+    def _setup_grid_direction(self):
+        """Keep import and export mutually exclusive and enforce battery grid permissions."""
+        # Export and import have natural per-step caps. Export is limited by solar
+        # plus discharge-to-grid capacity, import by demand plus grid-charge
+        # capacity. These tighten the LP relaxation compared to
+        # the global big-M without excluding any integer point. When a grid
+        # limit is active, the opposite side's unbounded excess variable enters
+        # the energy balance, so only then fall back to the global big-M.
+        cap_d_exp = sum(b.d_max for b in self.batteries if b.discharge_to_grid)
+        cap_c_imp = sum(b.c_max_grid for b in self.batteries if b.charge_from_grid)
+        self._grid_caps = []
+        self.variables['y'] = []
+        for t in self.time_steps:
+            dt = self.time_series.dt[t]
+            dth = dt / 3600.
+            m_exp = self.time_series.ft[t] + cap_d_exp * dth if self.grid.p_max_imp is None else self.M
+            m_imp = self.time_series.gt[t] + cap_c_imp * dth if self.grid.p_max_exp is None else self.M
+            self._grid_caps.append((m_exp, m_imp))
+
+            # PuLP omits unused columns from the solver input but still validates their values.
+            # Even with both grid caps zero, a battery restriction may still need the direction.
+            used = (m_exp != 0 or m_imp != 0
+                    or any(not b.charge_from_grid and b.c_max * dt / 3600. != 0 for b in self.batteries)
+                    or any((b.c_max - b.c_max_grid) * dt / 3600. != 0 for b in self.batteries)
+                    or any(not b.discharge_to_grid and b.d_max * dt / 3600. != 0 for b in self.batteries))
+            self.variables['y'].append(self.problem.add_variable(f"y_{t}", cat='Binary') if used else 0)
 
     def _setup_target_function(self):
         """
@@ -748,22 +784,19 @@ class Optimizer:
                              == e_grid_exp
                              + self.time_series.gt[t])
 
-        # Constraints (4)-(5): Grid flow direction. Export/import have natural
-        # per-step caps (export: solar plus discharge-to-grid capacity; import:
-        # demand plus grid-charge capacity) that tighten the LP relaxation vs
-        # the global big-M without excluding any integer point. When a grid
-        # limit is active, the opposite side's unbounded excess variable enters
-        # the energy balance, so only then fall back to the global big-M.
-        cap_d_exp = sum(b.d_max for b in self.batteries if b.discharge_to_grid)
-        cap_c_imp = sum(b.c_max for b in self.batteries if b.charge_from_grid)
-        for t in self.time_steps:
-            dth = self.time_series.dt[t] / 3600.
-            m_exp = self.time_series.ft[t] + cap_d_exp * dth if self.grid.p_max_imp is None else self.M
-            m_imp = self.time_series.gt[t] + cap_c_imp * dth if self.grid.p_max_exp is None else self.M
+        # Constraints (4)-(5): Grid flow direction. The limit excess
+        # variables follow the same direction, otherwise they let the solver
+        # import while y claims export (or the reverse) and bypass every
+        # constraint keyed on y.
+        for t, (m_exp, m_imp) in enumerate(self._grid_caps):
             # Export constraint
             self.problem += self.variables['e'][t] <= m_exp * self.variables['y'][t]
             # Import constraint
             self.problem += self.variables['n'][t] <= m_imp * (1 - self.variables['y'][t])
+            if self.grid.p_max_exp is not None:
+                self.problem += self.variables['e_exp_lim_exc'][t] <= self.M * self.variables['y'][t]
+            if self.grid.p_max_imp is not None:
+                self.problem += self.variables['e_imp_lim_exc'][t] <= self.M * (1 - self.variables['y'][t])
 
         # limit regular grid import power
         if self.grid.p_max_imp is not None:
@@ -824,10 +857,23 @@ class Optimizer:
                 self.problem += self.variables['e_imp_lim_exc'][t] \
                     <= self.variables['p_max_imp_exc'] * self.time_series.dt[t] / 3600
 
+    def _c_max_grid_bound(self, i, t):
+        """Charge energy bound of a grid charging battery: c_max_imp from the grid plus its surplus share"""
+        c_sur = self.variables['c_sur'][i][t] if i in self.variables['c_sur'] else 0
+        return self.batteries[i].c_max_grid * self.time_series.dt[t] / 3600. + c_sur
+
     def _add_battery_constraints(self):
         """
         Add constraints related to battery behavior to the model.
         """
+        # c_max_imp caps the grid share of charging only. Importing steps share the surplus left
+        # after the household load between the capped batteries, exporting steps charge up to c_max.
+        if self.variables['c_sur']:
+            for t in self.time_steps:
+                self.problem += (pulp.lpSum(c_sur[t] for c_sur in self.variables['c_sur'].values())
+                                 <= max(self.time_series.ft[t] - self.time_series.gt[t], 0)
+                                 + sum(c_sur[t].upBound for c_sur in self.variables['c_sur'].values()) * self.variables['y'][t])
+
         # constraint for the max and min SOC. If the battery starts with an initial SOC
         # greater than the maximum SOC or lesser than min SOC, maximum discharging is forced until the max.
         # SOC is reached or max. charing will be forced until min SOC is reached.
@@ -878,7 +924,12 @@ class Optimizer:
                 for t in self.time_steps:
                     if bat.p_demand[t] > 0:
                         # clip requested charging power to max charging power if needed
-                        p_demand = min(bat.c_max * self.time_series.dt[t] / 3600., bat.p_demand[t])
+                        # a battery with c_max_imp is asked for its grid share plus the surplus of the step
+                        c_max = bat.c_max * self.time_series.dt[t] / 3600.
+                        if i in self.variables['c_sur']:
+                            c_max = min(c_max, bat.c_max_grid * self.time_series.dt[t] / 3600.
+                                        + max(self.time_series.ft[t] - self.time_series.gt[t], 0))
+                        p_demand = min(c_max, bat.p_demand[t])
 
                         # introduce z_p_demand to become only 1 if s_max is almost reached and the
                         # charging with c_min would stop before the end of the time slot
@@ -921,6 +972,11 @@ class Optimizer:
                 for t in self.time_steps:
                     self.problem += (self.variables['c'][i][t] <= bat.c_max * self.time_series.dt[t] / 3600.
                                      * self.variables['y'][t])
+            elif i in self.variables['c_sur']:
+                for t in self.time_steps:
+                    self.problem += self.variables['c'][i][t] <= self._c_max_grid_bound(i, t)
+                    # the surplus share is charged, otherwise it inflates the reserve refill headroom
+                    self.problem += self.variables['c_sur'][i][t] <= self.variables['c'][i][t]
 
             # control battery discharging to grid
             if not bat.discharge_to_grid:
@@ -1031,7 +1087,7 @@ class Optimizer:
             # shortcut: the refill ignores a grid import limit, as u_imp does. Cap both by the import
             # headroom once a limited request shows a reserve the limit cannot deliver
             self.problem += u_chg <= self.eta_c * self.eta_d * pulp.lpSum(
-                self.batteries[i].c_max * self.time_series.dt[t] / 3600. - self.variables['c'][i][t]
+                self._c_max_grid_bound(i, t) - self.variables['c'][i][t]
                 for i in reserve_batteries if self.batteries[i].charge_from_grid and self.batteries[i].available(t))
             # stored Wh reach the load at the discharge efficiency
             reserve = self.eta_d * pulp.lpSum(self.variables['s'][i][t] - self.batteries[i].s_min
@@ -1348,11 +1404,12 @@ class Optimizer:
             # the copy solved, the model answers: take the candidate's schedule over by name
             for var in self.problem.variables():
                 var.varValue = mirror[var.name].varValue
-            if not self._is_integral():
+            # CBC can report Optimal with a schedule that breaks the rows (#159); the final check
+            # would then drop the whole schedule, so keep the incumbent instead
+            if not self._is_integral() or not self._is_feasible():
+                if self._is_integral():
+                    self.continuity_stage = 'MILP ' + stats.status_str + ' off rows'
                 return
-            # CBC writes its solution with 8 significant digits, so a balance row over a 40 kWh
-            # SOC comes back off by up to 1e-3 and candidate.valid(1e-5) rejects every candidate
-            # (#146). CBC already held the model rows; only the bounds added here need checking.
             after = count_starts()
             improved = (pulp.value(self.cost_objective) >= cost - 2 * CONTINUITY_TOLERANCE
                         and (preferred is None
@@ -1478,8 +1535,11 @@ class Optimizer:
                 probe_failed = True
                 probe = 0
 
-        # an infeasible model stays infeasible on the split, which would only spend the cost stage on it
-        if probe != 0 and self.stats.status == pulp.LpSolveStatus.Infeasible and not self.stats.has_solution:
+        # CBC's root cuts have proven feasible models infeasible, so its verdict only stands where the
+        # split has no other solver to ask. HiGHS confirms a real one in 0.01 s.
+        infeasible = (self.stats if probe != 0 and self.stats.status == pulp.LpSolveStatus.Infeasible
+                      and not self.stats.has_solution else None)
+        if infeasible and self.settings.solver != 'hybrid':
             self.solve_path = 'joint'
             self.preference_stage = 'not needed'
             return
@@ -1524,6 +1584,9 @@ class Optimizer:
             self.stats, values = fallback
             for var, value in values.items():
                 var.varValue = value
+        elif infeasible:
+            # HiGHS answers some infeasible models Not Solved, so the probe's status is the one reported
+            self.stats = infeasible
         elif self.stats.has_solution:
             # a status with no schedule behind it, see _is_feasible
             self.stats = replace(self.stats, has_solution=False)

@@ -197,6 +197,7 @@ battery_config_model = api.model('BatteryConfig', {
     'e_away': fields.List(fields.Float, required=False, description='Energy the device uses away from the charger per time step (Wh)'),
     'c_min': fields.Float(required=True, min=0, description='Minimum charge power (W)'),
     'c_max': fields.Float(required=True, min=0, description='Maximum charge power (W)'),
+    'c_max_imp': fields.Float(required=False, min=0, description='Maximum charge power (W) from the grid, surplus charges on top, defaults to c_max'),
     'c_active': fields.Boolean(required=False, description='Whether the device is charging at the start of the time horizon.'),
     'd_max': fields.Float(required=True, min=0, description='Maximum discharge power (W)'),
     'p_a': fields.Float(required=True, description='Monetary value per Wh at end of the optimization horizon'),
@@ -278,6 +279,9 @@ def check_batteries(batteries):
         if bat.c_min > bat.c_max:
             api.abort(400, "Minimum charge power must not exceed maximum charge power",
                       details={f'batteries.{i}.c_min': f'{bat.c_min} exceeds c_max {bat.c_max}'})
+        if bat.charge_from_grid and bat.c_max_imp is not None and bat.c_min > bat.c_max_imp:
+            api.abort(400, "Minimum charge power must not exceed maximum charge power while importing",
+                      details={f'batteries.{i}.c_min': f'{bat.c_min} exceeds c_max_imp {bat.c_max_imp}'})
         if bat.c_avail is not None and any(a not in (0, 1) for a in bat.c_avail):
             api.abort(400, "Availability must be 0 or 1 per time step",
                       details={f'batteries.{i}.c_avail': 'values other than 0 and 1'})
@@ -293,7 +297,7 @@ def check_batteries(batteries):
 class OptimizeCharging(Resource):
     @api.expect(optimization_input_model, validate=True)
     @api.marshal_with(optimization_result_model)
-    def post(self):
+    def post(self):  # noqa: PLR0915
         """
         Optimize EV charging schedule using MILP
 
@@ -335,6 +339,7 @@ class OptimizeCharging(Resource):
                     s_cap=bat_data.get('s_cap'),
                     c_min=bat_data['c_min'],
                     c_max=bat_data['c_max'],
+                    c_max_imp=bat_data.get('c_max_imp'),
                     c_active=bat_data.get('c_active', False),
                     d_max=bat_data['d_max'],
                     p_a=bat_data['p_a'],

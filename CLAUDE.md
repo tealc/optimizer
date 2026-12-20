@@ -15,7 +15,7 @@ The work spans two forks: this optimizer and the evcc fork (`tealc/evcc`, branch
 
 1. `feat: plan around device availability and energy used away`
    - New optional per-battery fields in `BatteryConfig`: `c_avail` (0/1 per slot, 0 = device not connected/away) and `e_away` (Wh used per slot while away, e.g. driving).
-   - Touches `src/optimizer/optimizer.py`, `app.py`, `explain.py`, `openapi.yaml`, `client/client.gen.go`, tests in `tests/test_availability.py`, `test_cases/031*`, `032*`.
+   - Touches `src/optimizer/optimizer.py`, `app.py`, `explain.py`, `openapi.yaml`, `client/client.gen.go`, tests in `tests/test_availability.py`, `test_cases/032*`, `033*`.
    - Without the fields the model behaves exactly like upstream.
    - Consumer: the evcc fork (`tealc/evcc`, branch `custom`) sends these fields when a vehicle has absence windows.
 2. `chore: fork image build and agent notes`: `.github/workflows/fork-image.yml` and this file.
@@ -39,7 +39,7 @@ uv run --frozen pytest -q                                       # all must pass
 git push --force-with-lease origin custom
 ```
 
-- On conflicts keep upstream's intent and re-apply the availability feature on top. Renumber `test_cases/031*`/`032*` if upstream adds files with the same numbers.
+- On conflicts keep upstream's intent and re-apply the availability feature on top. Renumber `test_cases/032*`/`033*` if upstream adds files with the same numbers.
 - `tests/test_peak_leveling.py::test_the_long_horizon_case_still_levels_once_the_solve_splits` is flaky upstream when run alone (solver time limit); it passes in the full suite.
 
 ## Build and deploy
