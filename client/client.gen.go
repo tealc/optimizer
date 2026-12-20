@@ -137,6 +137,13 @@ type BatteryConfig struct {
 	// CMax Maximum charge power in W
 	CMax float32 `json:"c_max"`
 
+	// CMaxImp Maximum power in W the battery charges from the grid, for example what a grid
+	// connection or inverter allows for grid charging. It caps the grid share only: surplus
+	// left after the household load charges on top, so 2 kW surplus with a 3 kW cap charges
+	// 5 kW. Batteries with a cap share that surplus. Steps that export keep c_max. Defaults
+	// to c_max. Only applies with charge_from_grid, and c_min must not exceed it.
+	CMaxImp float32 `json:"c_max_imp,omitempty"`
+
 	// CMin Minimum charge power in W
 	CMin float32 `json:"c_min"`
 
@@ -163,6 +170,9 @@ type BatteryConfig struct {
 
 	// PDemand Minimum charge demand per time step (Wh)
 	PDemand []float32 `json:"p_demand,omitempty"`
+
+	// SCap Maximum state of charge at the end of each time step (Wh) where it is below s_max, 0 for none. Holds charge back for later, e.g. to charge the rest of a goal right before departure. Soft like s_max: a state above it is penalized, not infeasible.
+	SCap []float32 `json:"s_cap,omitempty"`
 
 	// SCapacity The capacity at 100% SOC in Wh. If not specified s_capacity will be set to s_max.
 	// s_initial must be less or equal s_capacity, otherwise the optimization will return an error.

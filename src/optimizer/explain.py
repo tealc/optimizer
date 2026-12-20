@@ -14,7 +14,7 @@ A plan for a home with its vehicles and home batteries. Read from the data what 
 throughout, the grid price may be fixed or change over time, the export price may be zero. \
 It starts with the current time, how long the plan runs, the plan status, the price units, the grid limits and a \
 line per vehicle and home battery with everything known about it: capacity, charge level now, limits, power, \
-whether it may charge from the grid, its charging goal and times it must charge. Then a table with one row per \
+whether it may charge from the grid, its charging goal, late charging and times it must charge. Then a table with one row per \
 time slot: start time, length in minutes, import price, export price, solar forecast, household load forecast, \
 grid import/export, and per vehicle and home battery the energy charged/discharged and the charge level in % at \
 the end of the slot.
@@ -55,12 +55,18 @@ arbitrary, except that fewer charge starts are preferred. \
 A goal after the end of the plan is not in the input: without a goal, say no goal falls within this plan, never \
 that none is set.
 - "Must charge" is a required energy per slot: full power in fast mode, the minimum power for minimum charging, \
-full power in every slot below a price limit, full power in the last hours before a plan time for late charging, \
-and full power below the grid charge price limit for a home battery. It is dropped once the battery is full.
+full power in every slot below a price limit and full power below the grid charge price limit for a home battery. \
+It is dropped once the battery is full.
+- Late charging: the owner may want part of a goal charged right before the plan time. The vehicle line then says \
+it is held at most at a charge level until a time: until then it charges at most up to that level, even when energy \
+is cheaper or solar is spare earlier, and the rest charges after, however expensive. If the time after it is too \
+short, the goal is missed on purpose: say late charging is the reason. A level already above it is simply kept.
 - A minimum charge power means it charges at least that much in a slot or nothing: charging comes in blocks.
 - "No grid charging" means it may only charge in slots where the house exports, so only from surplus solar. A \
 home battery that does not discharge into the grid may only discharge in slots where the house imports. Vehicles \
 never discharge. Nothing charges and discharges in the same slot.
+- "May charge from the grid with up to" a power caps what it takes from the grid in a slot. Surplus solar left \
+after the household load charges on top, up to its charge power.
 - Ties: among plans of exactly the same cost, the preference decides: fill battery first means storing surplus \
 before exporting it, the earlier the better; batteries discharge before the house imports; and a peak preference \
 spreads charging to keep the highest grid power low. Preferences never cost money.
@@ -88,7 +94,7 @@ best do, but the inverter decides on its own: it charges from surplus and discha
 - Solar is exported instead of charging a vehicle without a goal because the export price pays more than charging it.
 - A battery empties early to make room for negative prices or for solar that could not be exported.
 - Several hours cost the same, so when exactly charging happens is arbitrary.
-- A charging goal cannot be reached in time, or the grid limit is reached.
+- A charging goal cannot be reached in time, late charging leaves too little time for it, or the grid limit is reached.
 - An unusual spike in the household load, possibly a measurement glitch.
 - Little solar or a big price gap between night and evening explains most of the plan.
 
@@ -214,12 +220,19 @@ def battery_line(bat, detail, i, labels, capacity, charged=0):
         f"discharges up to {kwh(bat['d_max'])} kW" if bat['d_max'] > 0 else 'never discharges',
         'may charge from the grid' if bat.get('charge_from_grid') else 'no grid charging, only surplus solar',
     ]
+    if bat.get('charge_from_grid') and bat.get('c_max_imp') is not None and bat['c_max_imp'] < bat['c_max']:
+        facts[-1] += f" with up to {kwh(bat['c_max_imp'])} kW"
     if bat['d_max'] > 0:
         facts.append('may discharge into the grid' if bat.get('discharge_to_grid') else 'does not discharge into the grid')
     if bat.get('c_active'):
         facts.append('charging right now')
     facts += [f'charging goal {kwh(goal - bat["s_initial"]) + " kWh more" if unknown else pct(goal)} by {labels[t + 1]}'
               for t, goal in enumerate(bat.get('s_goal') or []) if goal > 0]
+    # one fact per run of equal caps, named by its end
+    caps = bat.get('s_cap') or []
+    facts += [f'late charging: held at most {kwh(max(cap - bat["s_initial"], 0)) + " kWh more" if unknown else pct(cap)} '
+              f'until {labels[t + 1]}, the rest charges after'
+              for t, cap in enumerate(caps) if cap > 0 and at(caps, t + 1) != cap]
     facts += [f'must charge {run}' for run in ranges(bat.get('p_demand'), labels)]
     return title, f'{kind} "{title}": ' + ', '.join(facts)
 
