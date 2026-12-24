@@ -198,10 +198,13 @@ battery_config_model = api.model('BatteryConfig', {
     'c_min': fields.Float(required=True, min=0, description='Minimum charge power (W)'),
     'c_max': fields.Float(required=True, min=0, description='Maximum charge power (W)'),
     'c_max_imp': fields.Float(required=False, min=0, description='Maximum charge power (W) from the grid, surplus charges on top, defaults to c_max'),
+    'c_imp_fixed': fields.Boolean(required=False, description='Whether grid charging is on/off at c_max_imp instead of any power up to it'),
     'c_active': fields.Boolean(required=False, description='Whether the device is charging at the start of the time horizon.'),
     'd_max': fields.Float(required=True, min=0, description='Maximum discharge power (W)'),
     'p_a': fields.Float(required=True, description='Monetary value per Wh at end of the optimization horizon'),
-    'c_priority': fields.Integer(required=False, description='Charging and discharging priority compared to other batteries. 2 = highest priority.')
+    'c_priority': fields.Integer(required=False, description='Charging and discharging priority compared to other batteries. 2 = highest priority.'),
+    'eta_c': fields.Float(required=False, exclusiveMin=0, max=1, example=0.95, description='Charging efficiency, defaults to the request eta_c'),
+    'eta_d': fields.Float(required=False, exclusiveMin=0, max=1, example=0.95, description='Discharging efficiency, defaults to the request eta_d'),
 })
 
 # 100 MWh per step, far above any site evcc serves
@@ -340,12 +343,15 @@ class OptimizeCharging(Resource):
                     c_min=bat_data['c_min'],
                     c_max=bat_data['c_max'],
                     c_max_imp=bat_data.get('c_max_imp'),
+                    c_imp_fixed=bat_data.get('c_imp_fixed', False),
                     c_active=bat_data.get('c_active', False),
                     d_max=bat_data['d_max'],
                     p_a=bat_data['p_a'],
                     c_priority=bat_data.get('c_priority', 0),
                     c_avail=bat_data.get('c_avail'),
                     e_away=bat_data.get('e_away'),
+                    eta_c=bat_data.get('eta_c'),
+                    eta_d=bat_data.get('eta_d'),
                 ))
 
             circuits = [CircuitConfig(p_max=c['p_max'], batteries=c['batteries']) for c in data.get('circuits', [])]

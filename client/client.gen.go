@@ -139,6 +139,15 @@ type BatteryConfig struct {
 	// If not specified the device is available in every step.
 	CAvail []float32 `json:"c_avail,omitempty"`
 
+	// CImpFixed Whether grid charging is on/off, for a battery that can be switched to forced charging
+	// but takes no power setpoint.
+	//   - True: the battery charges from the grid at c_max_imp (c_max if unset) or not at all.
+	//     Only the time step in which it reaches s_max may charge less. Surplus left after
+	//     the household load still charges at any power. Applies to the first 12 hours of the
+	//     horizon, later steps may charge at any power. Only applies with charge_from_grid.
+	//   - False: (default) the battery charges from the grid at any power up to c_max_imp.
+	CImpFixed bool `json:"c_imp_fixed,omitempty"`
+
 	// CMax Maximum charge power in W
 	CMax float32 `json:"c_max"`
 
@@ -174,6 +183,12 @@ type BatteryConfig struct {
 	// It is taken from the state of charge. Energy the battery cannot hold is reported as a
 	// penalised shortfall instead of making the request infeasible. If not specified it is 0.
 	EAway []float32 `json:"e_away,omitempty"`
+
+	// EtaC Charging efficiency of this battery (0 to 1), defaults to the request eta_c
+	EtaC float32 `json:"eta_c,omitempty"`
+
+	// EtaD Discharging efficiency of this battery (0 to 1), defaults to the request eta_d
+	EtaD float32 `json:"eta_d,omitempty"`
 
 	// PA Monetary value of the stored energy per Wh at end of time horizon
 	PA float32 `json:"p_a"`
